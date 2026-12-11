@@ -127,3 +127,16 @@ th { color: var(--muted); font-weight: 500; position: sticky; top: 36px; backgro
 }
 .hex { font-family: Consolas, monospace; word-break: break-all; color: var(--mint); }
 .empty { color: var(--muted); padding: 12px; }
+.pane-actions { padding: 8px 12px; display: flex; justify-content: flex-end; }
+.lamp {
+  display: inline-block;
+  min-width: 34px;
+  text-align: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  font-weight: 600;
+}
+.lamp-on { color: #0e1511; background: var(--ok); border-color: var(--ok); }
+.lamp-off { color: var(--danger); background: rgba(224, 122, 106, 0.14); }
+.lamp-note { padding: 8px 12px; font-size: 12px; line-height: 1.5; }

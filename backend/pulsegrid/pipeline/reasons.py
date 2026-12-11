@@ -25,6 +25,7 @@ TEXT = {
     "BACKLOG": "未确认I帧超过窗口k",
     "DUAL_MASTER": "另一工牌仍占用未确认窗口",
     "LINK_STOPPED": "链路停传期间收到I帧",
+    "ISU_DISORDER": "I/S/U乱序，整段转隔离廊待裁定",
 }
 
 

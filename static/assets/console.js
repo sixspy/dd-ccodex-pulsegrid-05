@@ -156,9 +156,38 @@ createApp({
           }),
         });
         frames.value = result.frames || [];
+        if (Array.isArray(result.disorder_cas) && result.disorder_cas.length) {
+          error.value = `公共地址 ${result.disorder_cas.join("、")} 命中I/S/U乱序，整段转隔离廊待裁定，前进灯已熄灭`;
+        }
         await refresh();
       } catch (err) {
         error.value = err.message || "入册失败";
+      } finally {
+        busy.value = false;
+      }
+    }
+
+    async function adjudicate() {
+      error.value = "";
+      busy.value = true;
+      try {
+        const result = await api("/api/ledger/quarantine/adjudicate", {
+          method: "POST",
+          body: JSON.stringify({}),
+        });
+        frames.value = [{
+          index: 0,
+          kind: "SYS",
+          disposition: "link",
+          summary: `裁定完成 ${result.adjudicated} 行，晋升正式 ${result.promoted} 行（乱序样永不晋升）`,
+          reason_code: "",
+          reason_text: "",
+          hex_slice: "",
+          objects: [],
+        }];
+        await refresh();
+      } catch (err) {
+        error.value = err.message || "裁定失败";
       } finally {
         busy.value = false;
       }
@@ -197,7 +226,7 @@ createApp({
       badge, pin, me, stations, inbox, telemetry, quarantine, links, frames,
       batchNo, hexBody, note, selected, clock, error, busy, signedIn,
       visibleTelemetry, visibleQuarantine, linkHint, selectedBay,
-      enter, logout, chooseBay, fillSample, preview, ingest, showRow,
+      enter, logout, chooseBay, fillSample, preview, ingest, showRow, adjudicate,
     };
   },
   template: `
@@ -289,12 +318,16 @@ createApp({
         </div>
         <div class="dock-col">
           <h2>隔离廊</h2>
+          <div class="pane-actions">
+            <button :disabled="busy" @click="adjudicate">裁定全部乱序片段</button>
+          </div>
           <table>
-            <thead><tr><th>批次</th><th>原因</th><th>说明</th></tr></thead>
+            <thead><tr><th>批次</th><th>原因</th><th>状态</th><th>说明</th></tr></thead>
             <tbody>
               <tr v-for="row in visibleQuarantine" :key="row.id" @click="showRow(row)">
                 <td>{{ row.batch_no }}</td>
                 <td class="bad">{{ row.reason_code }}</td>
+                <td :class="row.hold_status === '待裁定' ? 'bad' : 'ok'">{{ row.hold_status }}</td>
                 <td>{{ row.reason_text }}</td>
               </tr>
             </tbody>
@@ -302,18 +335,25 @@ createApp({
           <div v-if="!visibleQuarantine.length" class="empty">隔离廊是空的。</div>
         </div>
         <div class="dock-col">
-          <h2>链路窗</h2>
+          <h2>链路窗 · 帧序状态面</h2>
           <table>
-            <thead><tr><th>对端</th><th>相位</th><th>待收</th><th>积压</th></tr></thead>
+            <thead><tr><th>对端</th><th>相位</th><th>前进灯</th><th>待裁定</th><th>待收</th><th>积压</th></tr></thead>
             <tbody>
               <tr v-for="row in links" :key="row.common_addr">
                 <td>{{ row.peer_name }}</td>
                 <td>{{ row.phase }}</td>
+                <td>
+                  <span class="lamp" :class="row.forward_lamp === '亮' ? 'lamp-on' : 'lamp-off'">
+                    {{ row.forward_lamp }}
+                  </span>
+                </td>
+                <td :class="row.disorder_pending ? 'bad' : ''">{{ row.disorder_pending }}</td>
                 <td>{{ row.expected_ns }}</td>
                 <td>{{ row.unacked }}</td>
               </tr>
             </tbody>
           </table>
+          <div class="muted lamp-note">前进灯：传输中且无待裁定乱序才亮；乱序在裁即灭，裁定后乱序样仍不晋升正式。</div>
         </div>
       </section>
     </div>

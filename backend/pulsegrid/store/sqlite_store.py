@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS quarantine_lane (
     type_id INTEGER,
     common_addr INTEGER,
     ioa INTEGER,
+    hold_status TEXT NOT NULL DEFAULT '待裁定',
     recorded_at TEXT NOT NULL,
     FOREIGN KEY (inbox_id) REFERENCES apdu_inbox(id)
 );
@@ -76,7 +77,10 @@ CREATE TABLE IF NOT EXISTS link_counters (
     i_frames INTEGER NOT NULL,
     holder_badge TEXT NOT NULL,
     last_seen TEXT NOT NULL,
-    window_state TEXT NOT NULL
+    window_state TEXT NOT NULL,
+    pending_start INTEGER NOT NULL DEFAULT 0,
+    pending_stop INTEGER NOT NULL DEFAULT 0,
+    pending_test INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS type_catalog (
     type_id INTEGER PRIMARY KEY,
@@ -123,7 +127,18 @@ class SqliteStore:
 
     def ensure_schema(self) -> None:
         self.conn.executescript(SCHEMA)
+        self._migrate()
         self.conn.commit()
+
+    def _migrate(self) -> None:
+        """老库补列：cut05 的隔离裁定态与 U 帧待确认位。"""
+        quar_cols = {row["name"] for row in self.conn.execute("PRAGMA table_info(quarantine_lane)")}
+        if "hold_status" not in quar_cols:
+            self.conn.execute("ALTER TABLE quarantine_lane ADD COLUMN hold_status TEXT NOT NULL DEFAULT '待裁定'")
+        link_cols = {row["name"] for row in self.conn.execute("PRAGMA table_info(link_counters)")}
+        for column in ("pending_start", "pending_stop", "pending_test"):
+            if column not in link_cols:
+                self.conn.execute(f"ALTER TABLE link_counters ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
 
     def _count(self, table: str) -> int:
         allowed = {
@@ -277,8 +292,8 @@ class SqliteStore:
             """
             INSERT INTO quarantine_lane (
                 inbox_id, batch_no, frame_index, reason_code, reason_text, hex_slice,
-                type_id, common_addr, ioa, recorded_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                type_id, common_addr, ioa, hold_status, recorded_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 row["inbox_id"],
@@ -290,9 +305,45 @@ class SqliteStore:
                 row.get("type_id"),
                 row.get("common_addr"),
                 row.get("ioa"),
+                row.get("hold_status", "待裁定"),
                 utc_stamp(),
             ),
         )
+
+    def pending_disorder_by_ca(self) -> dict[int, int]:
+        """cut05：各公共地址上待裁定的 I/S/U 乱序片段数（前进灯熄灭的唯一依据）。"""
+        rows = self.conn.execute(
+            """
+            SELECT common_addr, COUNT(*) AS n
+            FROM quarantine_lane
+            WHERE reason_code = 'ISU_DISORDER' AND hold_status = '待裁定'
+            GROUP BY common_addr
+            """
+        ).fetchall()
+        return {int(row["common_addr"]): int(row["n"]) for row in rows if row["common_addr"] is not None}
+
+    def adjudicate_disorder(self, ids: list[int] | None = None) -> int:
+        """裁定乱序隔离行：只改判为「已裁定·禁晋升」，绝不晋升遥测册。"""
+        if ids:
+            placeholders = ",".join("?" for _ in ids)
+            cur = self.conn.execute(
+                f"""
+                UPDATE quarantine_lane
+                SET hold_status = '已裁定·禁晋升'
+                WHERE reason_code = 'ISU_DISORDER' AND hold_status = '待裁定'
+                  AND id IN ({placeholders})
+                """,
+                [int(item) for item in ids],
+            )
+        else:
+            cur = self.conn.execute(
+                """
+                UPDATE quarantine_lane
+                SET hold_status = '已裁定·禁晋升'
+                WHERE reason_code = 'ISU_DISORDER' AND hold_status = '待裁定'
+                """
+            )
+        return int(cur.rowcount or 0)
 
     def save_link(self, row: dict) -> None:
         self.conn.execute(
@@ -300,8 +351,9 @@ class SqliteStore:
             INSERT INTO link_counters (
                 common_addr, peer_name, expected_ns, unacked, last_nr, phase,
                 k_max, w_max, u_startdt, u_stopdt, u_testfr, s_frames, i_frames,
-                holder_badge, last_seen, window_state
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                holder_badge, last_seen, window_state,
+                pending_start, pending_stop, pending_test
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(common_addr) DO UPDATE SET
                 peer_name = excluded.peer_name,
                 expected_ns = excluded.expected_ns,
@@ -317,7 +369,10 @@ class SqliteStore:
                 i_frames = excluded.i_frames,
                 holder_badge = excluded.holder_badge,
                 last_seen = excluded.last_seen,
-                window_state = excluded.window_state
+                window_state = excluded.window_state,
+                pending_start = excluded.pending_start,
+                pending_stop = excluded.pending_stop,
+                pending_test = excluded.pending_test
             """,
             (
                 row["common_addr"],
@@ -336,6 +391,9 @@ class SqliteStore:
                 row["holder_badge"],
                 row["last_seen"],
                 row["window_state"],
+                int(row.get("pending_start", 0)),
+                int(row.get("pending_stop", 0)),
+                int(row.get("pending_test", 0)),
             ),
         )
 
